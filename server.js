@@ -6,6 +6,7 @@ const PORT = process.env.PORT || 3000;
 const DIR = process.env.DATA_DIR || __dirname;
 const DB = path.join(DIR, 'db.json');
 const ICE = (() => { try { return JSON.parse(process.env.ICE_SERVERS || ''); } catch (e) { return null; } })() || [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+const MAPS_N = 10;
 const IDS = ['afghan', 'sabr', 'ghased', 'crab', 'vahdat', 'nouri', 'cc', 'cj'], PRICE = 35;
 
 fs.mkdirSync(DIR, { recursive: true });
@@ -94,9 +95,10 @@ let waiting = null;
 const leave = ws => {
   if (waiting === ws) waiting = null;
   const r = ws.room;
-  if (r) { clearTimeout(r.t); const o = r.a === ws ? r.b : r.a; o.room = null; ws.room = null; send(o, { t: 'gone' }); }
+  if (r) { clearTimeout(r.t); clearTimeout(r.t2); const o = r.a === ws ? r.b : r.a; o.room = null; ws.room = null; send(o, { t: 'gone' }); }
 };
 wss.on('connection', ws => {
+  try { ws._socket.setNoDelay(true); } catch (e) { /* ignore */ }
   ws.alive = true; ws.on('pong', () => { ws.alive = true; });
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch (e) { return; }
@@ -107,10 +109,10 @@ wss.on('connection', ws => {
       if (waiting && waiting !== ws && waiting.readyState === 1 && waiting.me.name !== u.name) {
         const a = waiting, b = ws, ms = +process.env.MATCH_MS || 240000; waiting = null;
         const r = { a, b }; a.room = b.room = r;
-        r.t = setTimeout(() => { a.room = b.room = null; send(a, { t: 'end' }); send(b, { t: 'end' }); }, ms + 1500);
-        const seed = Math.floor(Math.random() * 2147483647);
-        send(a, { t: 'match', host: true, peer: b.me, seed, ms });
-        send(b, { t: 'match', host: false, peer: a.me, seed, ms });
+        r.t = setTimeout(() => { send(a, { t: 'end' }); send(b, { t: 'end' }); r.t2 = setTimeout(() => { if (a.room === r) a.room = null; if (b.room === r) b.room = null; }, 4000); }, ms + 1500); // room stays open briefly so the host can still send the final scores
+        const map = Math.floor(Math.random() * MAPS_N);
+        send(a, { t: 'match', host: true, peer: b.me, map, ms });
+        send(b, { t: 'match', host: false, peer: a.me, map, ms });
       } else { waiting = ws; send(ws, { t: 'wait' }); }
     } else if (m.t === 'cancel') leave(ws);
     else if ((m.t === 'sig' || m.t === 'rel') && ws.room) send(ws.room.a === ws ? ws.room.b : ws.room.a, { t: m.t, d: m.d });
