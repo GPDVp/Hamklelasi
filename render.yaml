@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: hamkelasi
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/ping
+    # برای ذخیره دائمی حساب‌ها (نیازمند پلن پولی): یک Disk با مسیر /data بسازید و این متغیر را فعال کنید
+    # envVars:
+    #   - key: DATA_DIR
+    #     value: /data
