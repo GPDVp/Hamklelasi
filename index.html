@@ -130,7 +130,7 @@ canvas{display:block;touch-action:none}
 
 <section id="load" class="scr on" style="justify-content:center;padding-top:16px">
   <div class="hero">🎒</div><h1 class="ttl">همکلاسی ها</h1>
-  <div class="bar"><div id="bar"></div></div><p id="lmsg" class="mut">در حال آماده سازی بازی…</p>
+  <div class="bar"><div id="bar"></div></div><p id="lmsg" class="mut" style="text-align:center;max-width:320px;line-height:1.8">در حال آماده سازی بازی…</p><button class="btn sm alt" id="lRetry" hidden>تلاش دوباره</button>
 </section>
 
 <section id="auth" class="scr" style="padding-top:40px">
@@ -182,7 +182,7 @@ canvas{display:block;touch-action:none}
   <div class="col"><button class="btn" id="bAgain">بازی دوباره</button><button class="btn alt" id="bMenu">منوی اصلی</button></div></div></div>
 <div class="md" id="mForm"><div class="sh"><h3 id="fT"></h3><div id="fB"></div><div class="col"><button class="btn" id="fGo"></button><button class="btn alt" id="fX">انصراف</button></div></div></div>
 <div class="md" id="mCode"><div class="sh" style="text-align:center"><h3>🛟 کد بازیابی رمز عبور</h3><p class="mut" style="line-height:1.8">این کد را جای امنی ذخیره کن. اگر رمز عبورت را فراموش کردی، فقط با همین کد می‌توانی رمز جدید بسازی. این کد فقط همین یک بار نشان داده می‌شود.</p><div class="big" id="rcv" style="direction:ltr;letter-spacing:2px;font-size:2rem;user-select:text"></div><div class="col" style="margin-top:12px"><button class="btn alt" id="rcCopy">کپی کد</button><button class="btn" id="rcOk">کد را ذخیره کردم</button></div></div></div>
-<div id="ld"><div class="spin"></div><span>در حال دریافت اطلاعات…</span></div>
+<div id="ld"><div class="spin"></div><span id="ldT">در حال دریافت اطلاعات…</span></div>
 <div id="toast"></div>
 
 <script>const $=i=>document.getElementById(i),TICK=110;
@@ -237,9 +237,9 @@ function renderSet(){const o=$('opts');o.innerHTML='';OPT.forEach(g=>{const w=do
 const show=id=>{document.querySelectorAll('.scr').forEach(s=>s.classList.toggle('on',s.id==id));$('top').hidden=id=='load'||id=='auth'};
 const md=(id,on=true)=>$(id).classList.toggle('on',on);
 let tt;const toast=m=>{const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2600)};
-let busyN=0,busyT=0;const busy=on=>{busyN+=on?1:-1;clearTimeout(busyT);if(busyN>0)busyT=setTimeout(()=>$('ld').classList.add('on'),400);else $('ld').classList.remove('on')};
+let busyN=0,busyT=0;const busy=on=>{busyN+=on?1:-1;clearTimeout(busyT);if(busyN>0)busyT=setTimeout(()=>$('ld').classList.add('on'),400);else{$('ld').classList.remove('on');$('ldT').textContent='در حال دریافت اطلاعات…'}};
 const api=async(p,b,quiet)=>{if(!quiet)busy(1);try{for(let i=0;i<90;i++){let j;try{const r=await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'content-type':'application/json','x-token':ACC.tok||''},body:b?JSON.stringify(b):undefined,cache:'no-store'});j=await r.json()}catch(e){if(b||quiet||i>=2)return{ok:false,error:'اتصال به سرور برقرار نشد'};await wait(500*(i+1));continue}
- if(j&&j.loading){await wait(1000);continue}return j}return{ok:false,error:'سرور آماده نشد'}}finally{if(!quiet)busy(-1)}};
+ if(j&&j.loading){if(!quiet&&j.reason)$('ldT').textContent=j.reason;await wait(1500);continue}return j}return{ok:false,error:'سرور آماده نشد'}}finally{if(!quiet)busy(-1)}};
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 
 /* ---------- accounts / menu ---------- */
@@ -259,17 +259,21 @@ $('bPw').onclick=()=>form('تغییر رمز عبور',[{t:'رمز عبور فع
 $('bRc').onclick=()=>form('ساخت کد بازیابی جدید',[{t:'رمز عبور فعلی',p:1}],'ساخت کد',async v=>{const r=await api('newcode',{password:v[0]});if(!r.ok)return{error:r.error};ACC.u=r.user;showCode(r.recovery)});
 function setU(){$('coins').textContent='🪙 '+ACC.u.coins;$('who').textContent=ACC.u.username+' · '+ACC.u.games+' بازی · '+ACC.u.wins+' برد';$('hero').textContent=(CI[ACC.u.sel]||CH[0]).e}
 function enter(u){ACC.u=u;setU();show('menu');if(!MAPS[cfg.map])cfg.map=0;buildThumbs();renderMaps();clearInterval(pollT);poll();pollT=setInterval(poll,3000);if(!u.rc)toast('برای بازیابی رمز، در تنظیمات یک «کد بازیابی» بساز')}
-async function boot(){const bar=$('bar');let w=0;const iv=setInterval(()=>{w=Math.min(90,w+2);bar.style.width=w+'%'},80);
- const slow=setTimeout(()=>$('lmsg').textContent='در حال دریافت اطلاعات از سرور، کمی صبر کن…',3500);
- const t0=Date.now();for(;;){const p=await api('ping',null,1);if((p.ok&&p.ready)||Date.now()-t0>150000)break;await wait(1000)}
- await wait(500);let r={ok:false};if(ACC.tok)r=await api('me',null,1);
- clearInterval(iv);clearTimeout(slow);bar.style.width='100%';await wait(350);r.ok?enter(r.user):show('auth')}
+async function boot(){const bar=$('bar');let w=0;const iv=setInterval(()=>{w=Math.min(90,w+1.5);bar.style.width=w+'%'},80);
+ const lm=$('lmsg'),rt=$('lRetry');rt.onclick=()=>location.reload();const t0=Date.now();
+ for(;;){const p=await api('ping',null,1),el=Date.now()-t0;if(p.ok&&p.ready)break;
+  if(el>4000)lm.textContent='در حال دریافت اطلاعات از سرور، کمی صبر کن…';
+  if(el>9000){lm.textContent=p.ok?(p.reason||'سرور در حال آماده شدن است…'):'اتصال به سرور برقرار نیست؛ در حال تلاش دوباره…';lm.style.color='#ffb4a8'}
+  if(el>20000)rt.hidden=false;await wait(1500)}
+ lm.style.color='';rt.hidden=true;await wait(400);let r={ok:false};
+ if(ACC.tok){for(let i=0;i<4;i++){r=await api('me',null,1);if(r.ok||r.error=='auth')break;await wait(1200)}}
+ clearInterval(iv);bar.style.width='100%';await wait(350);r.ok?enter(r.user):show('auth')}
 function logout(){ACC.tok=null;ACC.u=null;try{localStorage.removeItem('hk_tok')}catch(e){}clearInterval(pollT);leaveGame(true);md('mSet',false);setAuthMode('login');show('auth')}
 $('bOut').onclick=logout;
 $('bSet').onclick=()=>{renderSet();md('mSet')};$('seX').onclick=()=>md('mSet',false);
 
 function setNet(ms){$('net').dataset.q=ms<0?0:ms<150?3:ms<400?2:1;$('ms').textContent=ms<0?'قطع':ms+' ms'}
-async function poll(){if(document.hidden||!ACC.u)return;const t=performance.now(),p=await api('ping',null,1),ms=Math.round(performance.now()-t);setNet(p.ok?ms:-1);
+async function poll(){if(document.hidden||!ACC.u)return;const t=performance.now(),p=await api('ping',null,1),ms=Math.round(performance.now()-t);setNet(p.ok?ms:-1);if(p.degraded&&!window._dg){window._dg=1;toast('اتصال سرور به گیت‌هاب موقتا قطع است؛ اطلاعات بعد از وصل شدن ذخیره می‌شود')}
  if(!p.ok||!p.ready||!$('menu').classList.contains('on'))return;const r=await api('leaderboard?by='+lbBy,null,1);if(r.ok&&r.by==lbBy)renderLB(r.list,r.me)}
 const setBy=k=>{lbBy=k;$('lbA').classList.toggle('on',k=='best');$('lbW').classList.toggle('on',k=='wins');poll()};$('lbA').onclick=()=>setBy('best');$('lbW').onclick=()=>setBy('wins');
 const LB=new Map(),tween=(el,a,b)=>{if(a==b){el.textContent=b;return}const t0=performance.now(),f=t=>{const k=Math.min(1,(t-t0)/700);el.textContent=Math.round(a+(b-a)*k);if(k<1)requestAnimationFrame(f)};requestAnimationFrame(f)};

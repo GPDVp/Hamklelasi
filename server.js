@@ -5,9 +5,12 @@ const scrypt = promisify(crypto.scrypt);
 
 const PORT = process.env.PORT || 3000;
 const DIR = process.env.DATA_DIR || __dirname, LOCAL = path.join(DIR, 'db.json');
+const clean = v => String(v || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
 const GH = {
-  token: process.env.GH_TOKEN || '', repo: process.env.GH_REPO || '', branch: process.env.GH_BRANCH || 'game-data',
-  file: process.env.GH_PATH || 'db.json', api: (process.env.GH_API || 'https://api.github.com').replace(/\/$/, '')
+  token: clean(process.env.GH_TOKEN).replace(/^bearer\s+/i, ''),
+  repo: clean(process.env.GH_REPO).replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '').replace(/^\/+/, '').split('/').slice(0, 2).join('/').replace(/\.git$/i, ''),
+  branch: clean(process.env.GH_BRANCH).replace(/^refs\/heads\//, '') || 'game-data',
+  file: clean(process.env.GH_PATH) || 'db.json', api: (process.env.GH_API || 'https://api.github.com').replace(/\/$/, '')
 };
 const USE_GH = !!(GH.token && GH.repo), DEBOUNCE = +process.env.GH_DEBOUNCE_MS || 10000;
 const MAPS_N = 10, PRICE = 35, WIN_BONUS = 5;
@@ -18,7 +21,7 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 /* ---------------- data model ---------------- */
 const emptyDb = () => ({ v: 2, secret: crypto.randomBytes(32).toString('hex'), users: {} });
-let db = emptyDb(), ready = false;
+let db = emptyDb(), ready = false, degraded = false;
 // one canonical form per name: Arabic/Persian letter variants, digits, diacritics, case
 const norm = n => String(n).normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u064b-\u065f\u0640]/g, '')
   .replace(/[يىئ]/g, 'ی').replace(/ك/g, 'ک').replace(/[ۀة]/g, 'ه').replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x660)
@@ -44,6 +47,20 @@ function mergeInto(local, remote) {
 const touch = u => { u.upd = Date.now(); };
 
 /* ---------------- GitHub storage ---------------- */
+const ghState = { attempts: 0, ok: false, err: '', code: 0, lastOk: 0 };
+const httpErr = (what, r) => Object.assign(new Error(what + ' ' + r.s + ' ' + ((r.j && r.j.message) || '')), { status: r.s });
+const explain = e => {
+  const c = e && e.status;
+  if (c === 401) return 'توکن گیت‌هاب نامعتبر یا منقضی است (مقدار GH_TOKEN را در Render بررسی کن)';
+  if (c === 403) return 'توکن دسترسی کافی ندارد یا محدودیت گیت‌هاب فعال است (دسترسی Contents: Read and write لازم است)';
+  if (c === 404) return 'مخزن پیدا نشد؛ GH_REPO را به شکل نام‌کاربری/نام‌مخزن بنویس و مطمئن شو توکن به آن دسترسی دارد';
+  if (c === 409 && /empty/i.test(String(e.message))) return 'مخزن خالی است؛ ابتدا فایل‌های بازی را در شاخه‌ی main آپلود کن';
+  if (c >= 500) return 'گیت‌هاب موقتا پاسخ نمی‌دهد';
+  if (c) return 'پاسخ غیرمنتظره از گیت‌هاب (' + c + ')';
+  return 'ارتباط سرور با گیت‌هاب برقرار نیست';
+};
+const configErr = e => !!e && (e.status === 401 || e.status === 403 || e.status === 404 || (e.status === 409 && /empty/i.test(String(e.message))));
+const setErr = e => { ghState.ok = false; ghState.err = explain(e); ghState.code = (e && e.status) || 0; };
 let shaCur = null, dirty = false, flushing = false, timer = null, failN = 0;
 async function gh(method, p, body, accept) {
   const r = await fetch(GH.api + '/repos/' + GH.repo + p, {
@@ -57,20 +74,20 @@ async function gh(method, p, body, accept) {
 const fileUrl = () => '/contents/' + GH.file.split('/').map(encodeURIComponent).join('/');
 async function ghEnsureBranch() {
   let r = await gh('GET', '/git/ref/heads/' + encodeURIComponent(GH.branch));
-  if (r.s === 200) return; if (r.s !== 404) throw new Error('branch check ' + r.s);
-  const blob = await gh('POST', '/git/blobs', { content: JSON.stringify(emptyDb()), encoding: 'utf-8' }); if (blob.s !== 201) throw new Error('blob ' + blob.s + ' ' + (blob.j && blob.j.message));
-  const tree = await gh('POST', '/git/trees', { tree: [{ path: GH.file, mode: '100644', type: 'blob', sha: blob.j.sha }] }); if (tree.s !== 201) throw new Error('tree ' + tree.s);
-  const com = await gh('POST', '/git/commits', { message: 'init game data', tree: tree.j.sha, parents: [] }); if (com.s !== 201) throw new Error('commit ' + com.s);
+  if (r.s === 200) return; if (r.s !== 404) throw httpErr('branch check', r);
+  const blob = await gh('POST', '/git/blobs', { content: JSON.stringify(emptyDb()), encoding: 'utf-8' }); if (blob.s !== 201) throw httpErr('blob', blob);
+  const tree = await gh('POST', '/git/trees', { tree: [{ path: GH.file, mode: '100644', type: 'blob', sha: blob.j.sha }] }); if (tree.s !== 201) throw httpErr('tree', tree);
+  const com = await gh('POST', '/git/commits', { message: 'init game data', tree: tree.j.sha, parents: [] }); if (com.s !== 201) throw httpErr('commit', com);
   r = await gh('POST', '/git/refs', { ref: 'refs/heads/' + GH.branch, sha: com.j.sha });
-  if (r.s !== 201 && r.s !== 422) throw new Error('ref ' + r.s);
+  if (r.s !== 201 && r.s !== 422) throw httpErr('ref', r);
   log('created data branch', GH.branch);
 }
 async function ghRead() {
   const r = await gh('GET', fileUrl() + '?ref=' + encodeURIComponent(GH.branch));
-  if (r.s === 404) return null; if (r.s !== 200) throw new Error('read ' + r.s);
+  if (r.s === 404) return null; if (r.s !== 200) throw httpErr('read', r);
   let text;
   if (r.j.content && r.j.encoding === 'base64') text = Buffer.from(r.j.content, 'base64').toString('utf8');
-  else { const raw = await gh('GET', fileUrl() + '?ref=' + encodeURIComponent(GH.branch), null, 'application/vnd.github.raw+json'); if (raw.s !== 200) throw new Error('raw ' + raw.s); text = raw.text; }
+  else { const raw = await gh('GET', fileUrl() + '?ref=' + encodeURIComponent(GH.branch), null, 'application/vnd.github.raw+json'); if (raw.s !== 200) throw httpErr('raw', raw); text = raw.text; }
   return { sha: r.j.sha, text };
 }
 async function push(snap) {
@@ -82,7 +99,7 @@ async function push(snap) {
       if (f) { mergeInto(db, fixDb(JSON.parse(f.text))); shaCur = f.sha; } else shaCur = null;
       snap = JSON.stringify(db); log('merged remote changes'); continue;
     }
-    throw new Error('put ' + r.s + ' ' + (r.j && r.j.message));
+    throw httpErr('put', r);
   }
   throw new Error('too many conflicts');
 }
@@ -91,8 +108,9 @@ async function flush() {
   timer = null; if (!dirty || flushing || !ready) return;
   flushing = true; dirty = false; const snap = JSON.stringify(db); localWrite(snap);
   if (USE_GH) {
-    try { await push(snap); failN = 0; }
-    catch (e) { dirty = true; failN++; log('github sync failed (will retry):', e.message); timer = setTimeout(flush, Math.min(120000, (+process.env.GH_RETRY_MS || 5000) * 2 ** failN)); }
+    if (degraded) { dirty = true; flushing = false; return; } // wait until GitHub is readable, then merge (never overwrite)
+    try { await push(snap); failN = 0; ghState.ok = true; ghState.err = ''; ghState.lastOk = Date.now(); }
+    catch (e) { dirty = true; failN++; setErr(e); log('github sync failed (will retry):', e.message); timer = setTimeout(flush, Math.min(120000, (+process.env.GH_RETRY_MS || 5000) * 2 ** failN)); }
   }
   flushing = false; if (dirty && !timer) timer = setTimeout(flush, 2000);
 }
@@ -104,12 +122,20 @@ async function boot() {
     ready = true; return;
   }
   log('GitHub storage:', GH.repo + '@' + GH.branch + '/' + GH.file);
+  let local = null; try { local = fixDb(JSON.parse(fs.readFileSync(LOCAL, 'utf8'))); } catch (e) { /* no snapshot */ }
+  const retry = +process.env.GH_BOOT_RETRY_MS || 1500, after = process.env.GH_DEGRADE_AFTER === undefined ? 3 : +process.env.GH_DEGRADE_AFTER;
   for (let i = 0; ; i++) {
     try {
-      await ghEnsureBranch(); const f = await ghRead();
-      if (f) { db = fixDb(JSON.parse(f.text)); shaCur = f.sha; } else { db = emptyDb(); shaCur = null; dirty = true; }
-      ready = true; log('data loaded:', Object.keys(db.users).length, 'users'); if (dirty) save(true); return;
-    } catch (e) { log('cannot load data from GitHub (server stays in loading state, nothing is overwritten):', e.message); await sleep(Math.min(30000, 2000 * (i + 1))); }
+      ghState.attempts++; await ghEnsureBranch(); const f = await ghRead();
+      if (f) { const r = fixDb(JSON.parse(f.text)); if (degraded) { mergeInto(db, r); db.secret = r.secret; } else db = r; shaCur = f.sha; }
+      else { shaCur = null; if (!degraded) db = emptyDb(); dirty = true; }
+      const was = degraded; degraded = false; ready = true; ghState.ok = true; ghState.err = ''; ghState.lastOk = Date.now();
+      log(was ? 'GitHub reachable again, local changes merged:' : 'data loaded:', Object.keys(db.users).length, 'users'); if (dirty || was) save(true); return;
+    } catch (e) {
+      setErr(e); log('cannot load data from GitHub:', e.message, '->', ghState.err);
+      if (!ready && local && i >= after && !configErr(e)) { db = local; degraded = true; ready = true; shaCur = null; log('DEGRADED mode: serving the local snapshot; nothing is overwritten on GitHub'); }
+      await sleep(Math.min(15000, retry * (i + 1)));
+    }
   }
 }
 async function finalFlush() {
@@ -169,8 +195,9 @@ const validName = n => /^[\w\u0600-\u06FF]{3,16}$/.test(n) && norm(n).length >= 
 const cmp = (a, b) => a.name.localeCompare(b.name);
 
 async function api(req, res, p, url) {
-  if (p === 'ping') return J(res, { ok: true, ready });
-  if (!ready) return J(res, { ok: false, loading: true, error: 'در حال دریافت اطلاعات…' }, 503);
+  if (p === 'ping') return J(res, { ok: true, ready, degraded, reason: ready ? '' : ghState.err });
+  if (p === 'health') return J(res, { ok: true, ready, degraded, storage: USE_GH ? 'github' : 'local', repo: USE_GH ? GH.repo : '', branch: USE_GH ? GH.branch : '', users: ready ? Object.keys(db.users).length : 0, unsaved: dirty, lastSync: ghState.lastOk ? new Date(ghState.lastOk).toISOString() : null, lastError: ghState.err || null, attempts: ghState.attempts, uptimeSec: Math.round(process.uptime()), node: process.version });
+  if (!ready) return J(res, { ok: false, loading: true, reason: ghState.err, error: 'در حال دریافت اطلاعات…' }, 503);
   if (p === 'leaderboard') {
     const by = url.searchParams.get('by') === 'wins' ? 'wins' : 'best';
     const all = Object.values(db.users).sort((a, b) => by === 'wins' ? (b.wins - a.wins || b.best - a.best || cmp(a, b)) : (b.best - a.best || b.wins - a.wins || cmp(a, b)));
@@ -285,4 +312,7 @@ wss.on('connection', ws => {
 });
 setInterval(() => wss.clients.forEach(c => { if (!c.alive) return c.terminate(); c.alive = false; try { c.ping(); } catch (e) { /* closed */ } }), 25000);
 
+server.keepAliveTimeout = 65000; server.headersTimeout = 66000;
+process.on('unhandledRejection', e => log('unhandledRejection', e && e.message));
+process.on('uncaughtException', e => log('uncaughtException', e && e.stack));
 server.listen(PORT, () => { log('hamkelasi on :' + PORT); boot().catch(e => log('boot error', e)); });
