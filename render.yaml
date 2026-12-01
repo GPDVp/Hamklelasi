@@ -9,7 +9,7 @@ services:
     envVars:
       - key: GH_TOKEN      # توکن گیت‌هاب با دسترسی Contents: Read and write
         sync: false
-      - key: GH_REPO       # مثال: myname/hamkelasi  (مخزن حتما Private باشد)
-        sync: false
+      - key: GH_REPO       # مخزن داده‌ها (حتما Private باشد)
+        value: GPDVp/Size_hamkelas
       - key: GH_BRANCH     # شاخه‌ی جدا برای داده‌ها؛ با دیپلوی بازی تداخل ندارد
         value: game-data
