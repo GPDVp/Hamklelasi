@@ -6,7 +6,10 @@ services:
     buildCommand: npm install
     startCommand: node server.js
     healthCheckPath: /api/ping
-    # برای ذخیره دائمی حساب‌ها (نیازمند پلن پولی): یک Disk با مسیر /data بسازید و این متغیر را فعال کنید
-    # envVars:
-    #   - key: DATA_DIR
-    #     value: /data
+    envVars:
+      - key: GH_TOKEN      # توکن گیت‌هاب با دسترسی Contents: Read and write
+        sync: false
+      - key: GH_REPO       # مثال: myname/hamkelasi  (مخزن حتما Private باشد)
+        sync: false
+      - key: GH_BRANCH     # شاخه‌ی جدا برای داده‌ها؛ با دیپلوی بازی تداخل ندارد
+        value: game-data
