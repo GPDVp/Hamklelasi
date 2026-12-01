@@ -7,8 +7,8 @@ const PORT = process.env.PORT || 3000;
 const DIR = process.env.DATA_DIR || __dirname, LOCAL = path.join(DIR, 'db.json');
 const clean = v => String(v || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
 const GH = {
-  token: clean(process.env.GH_TOKEN).replace(/^bearer\s+/i, ''),
-  repo: clean(process.env.GH_REPO).replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '').replace(/^\/+/, '').split('/').slice(0, 2).join('/').replace(/\.git$/i, ''),
+  token: clean(process.env.GH_TOKEN || process.env.GITHUB_TOKEN || process.env.GIT_TOKEN).replace(/^bearer\s+/i, ''),
+  repo: clean(process.env.GH_REPO || process.env.GITHUB_REPO || process.env.GITHUB_REPOSITORY || (/\//.test(process.env.RENDER_GIT_REPO_SLUG || '') ? process.env.RENDER_GIT_REPO_SLUG : '') || ((process.env.GH_TOKEN || process.env.GITHUB_TOKEN || process.env.GIT_TOKEN) ? 'GPDVp/Size_hamkelas' : '')).replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '').replace(/^\/+/, '').split('/').slice(0, 2).join('/').replace(/\.git$/i, ''),
   branch: clean(process.env.GH_BRANCH).replace(/^refs\/heads\//, '') || 'game-data',
   file: clean(process.env.GH_PATH) || 'db.json', api: (process.env.GH_API || 'https://api.github.com').replace(/\/$/, '')
 };
@@ -28,7 +28,7 @@ const norm = n => String(n).normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u20
   .replace(/[۰-۹]/g, d => d.charCodeAt(0) - 0x6F0).toLowerCase().trim();
 const fixUser = (k, u) => ({
   key: k, name: u.name, salt: u.salt, hash: u.hash, rcs: u.rcs || '', rch: u.rch || '', ver: u.ver | 0, best: u.best | 0, coins: u.coins | 0,
-  owned: Array.isArray(u.owned) && u.owned.length ? u.owned : ['afghan'], sel: u.sel || 'afghan', wins: u.wins | 0, losses: u.losses | 0,
+  rcl: u.rcl | 0, owned: Array.isArray(u.owned) && u.owned.length ? u.owned : ['afghan'], sel: u.sel || 'afghan', wins: u.wins | 0, losses: u.losses | 0,
   games: u.games | 0, created: u.created || 0, upd: u.upd || 0
 });
 function fixDb(j) {
@@ -157,12 +157,13 @@ function userFromToken(t) {
   return u && String(u.ver) === v && +e > Date.now() ? u : null;
 }
 const hashPw = async (pw, salt) => (await scrypt(pw, salt, 32)).toString('hex');
+const codeHash = async (c, salt, light) => (await scrypt(c, salt, 32, light ? { N: 2048, r: 8, p: 1 } : { N: 16384, r: 8, p: 1 })).toString('hex');
 const same = (a, b) => { const x = Buffer.from(a, 'hex'), y = Buffer.from(b, 'hex'); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 const genCode = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 10; i++) s += A[crypto.randomInt(A.length)]; return s; };
 const showCode = c => c.slice(0, 5) + '-' + c.slice(5);
 const cleanCode = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 async function setPassword(u, pw) { u.salt = crypto.randomBytes(16).toString('hex'); u.hash = await hashPw(pw, u.salt); u.ver++; }
-async function setCode(u) { const c = genCode(); u.rcs = crypto.randomBytes(16).toString('hex'); u.rch = await hashPw(c, u.rcs); return showCode(c); }
+async function setCode(u) { const c = genCode(); u.rcs = crypto.randomBytes(16).toString('hex'); u.rcl = 1; u.rch = await codeHash(c, u.rcs, true); return showCode(c); }
 const pub = u => ({ username: u.name, best: u.best, coins: u.coins, owned: u.owned, sel: u.sel, wins: u.wins, losses: u.losses, games: u.games, rc: !!u.rch });
 const fails = new Map();
 const ipOf = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
@@ -195,8 +196,14 @@ const validName = n => /^[\w\u0600-\u06FF]{3,16}$/.test(n) && norm(n).length >= 
 const cmp = (a, b) => a.name.localeCompare(b.name);
 
 async function api(req, res, p, url) {
-  if (p === 'ping') return J(res, { ok: true, ready, degraded, reason: ready ? '' : ghState.err });
-  if (p === 'health') return J(res, { ok: true, ready, degraded, storage: USE_GH ? 'github' : 'local', repo: USE_GH ? GH.repo : '', branch: USE_GH ? GH.branch : '', users: ready ? Object.keys(db.users).length : 0, unsaved: dirty, lastSync: ghState.lastOk ? new Date(ghState.lastOk).toISOString() : null, lastError: ghState.err || null, attempts: ghState.attempts, uptimeSec: Math.round(process.uptime()), node: process.version });
+  if (p === 'log' && req.method === 'POST') { // browser-side errors end up in the server log
+    const lb = await body(req), ip0 = ipOf(req), k = 'log|' + ip0, f = fails.get(k);
+    if (!f || Date.now() - f.t > 6e5) fails.set(k, { n: 1, t: Date.now() }); else f.n++;
+    if (!f || f.n <= 30) log('CLIENT ERROR', ip0, String(lb.m || '').slice(0, 300));
+    return J(res, { ok: true });
+  }
+  if (p === 'ping') return J(res, { ok: true, ready, degraded, storage: USE_GH ? 'github' : 'local', reason: ready ? '' : ghState.err });
+  if (p === 'health') return J(res, { ok: true, ready, degraded, storage: USE_GH ? 'github' : 'local', repo: USE_GH ? GH.repo : '', branch: USE_GH ? GH.branch : '', users: ready ? Object.keys(db.users).length : 0, unsaved: dirty, lastSync: ghState.lastOk ? new Date(ghState.lastOk).toISOString() : null, lastError: ghState.err || null, attempts: ghState.attempts, env: Object.keys(process.env).filter(k => /^(GH|GITHUB|GIT|RENDER_GIT)/i.test(k)).sort(), hint: USE_GH ? null : 'GH_TOKEN تنظیم نشده؛ در Render > Environment مقدار GH_TOKEN را اضافه کن تا حساب‌ها در گیت‌هاب ذخیره شوند', uptimeSec: Math.round(process.uptime()), node: process.version });
   if (!ready) return J(res, { ok: false, loading: true, reason: ghState.err, error: 'در حال دریافت اطلاعات…' }, 503);
   if (p === 'leaderboard') {
     const by = url.searchParams.get('by') === 'wins' ? 'wins' : 'best';
@@ -214,7 +221,7 @@ async function api(req, res, p, url) {
     if (pw.length < 4 || pw.length > 64) return E(res, 'رمز عبور باید حداقل ۴ کاراکتر باشد');
     const k = norm(name); if (db.users[k]) return E(res, 'این نام کاربری قبلا ثبت شده است');
     const u = db.users[k] = { key: k, name, salt: '', hash: '', rcs: '', rch: '', ver: 0, best: 0, coins: 0, owned: ['afghan'], sel: 'afghan', wins: 0, losses: 0, games: 0, created: Date.now(), upd: Date.now() };
-    await setPassword(u, pw); const recovery = await setCode(u); touch(u); save(true);
+    const [, recovery] = await Promise.all([setPassword(u, pw), setCode(u)]); touch(u); save(true);
     return J(res, { ok: true, token: sign(u), user: pub(u), recovery });
   }
   if (p === 'login' || p === 'forgot') {
@@ -226,7 +233,7 @@ async function api(req, res, p, url) {
       return J(res, { ok: true, token: sign(u), user: pub(u) });
     }
     const pw = String(b.password || ''); if (pw.length < 4 || pw.length > 64) return E(res, 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد');
-    if (!u || !u.rch || !same(await hashPw(cleanCode(b.code), u.rcs), u.rch)) { fail(fk); return E(res, 'نام کاربری یا کد بازیابی درست نیست'); }
+    if (!u || !u.rch || !same(await codeHash(cleanCode(b.code), u.rcs, u.rcl), u.rch)) { fail(fk); return E(res, 'نام کاربری یا کد بازیابی درست نیست'); }
     await setPassword(u, pw); const recovery = await setCode(u); touch(u); save(true); fails.delete(fk);
     return J(res, { ok: true, token: sign(u), user: pub(u), recovery });
   }

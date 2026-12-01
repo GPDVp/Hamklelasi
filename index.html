@@ -119,6 +119,8 @@ canvas{display:block;touch-action:none}
 .big2{width:150px;height:150px;font-size:5rem;animation:pop2 .8s cubic-bezier(.2,1.6,.4,1)}@keyframes pop2{from{transform:scale(0) rotate(-40deg)}}
 .cf{position:absolute;top:-20px;width:9px;height:14px;animation:fall 2.2s linear forwards}@keyframes fall{to{transform:translate(var(--dx),110vh) rotate(720deg)}}
 .cost{position:fixed;z-index:80;font-weight:900;color:#ff8a80;pointer-events:none;animation:up 1.2s ease-out forwards}@keyframes up{to{transform:translateY(-60px);opacity:0}}
+#errb{position:fixed;top:0;left:0;right:0;z-index:95;background:#b3261e;color:#fff;padding:10px 14px;font-size:.85rem;text-align:center}
+#warn{position:fixed;bottom:0;left:0;right:0;z-index:40;background:#7a4a00;color:#fff;padding:7px 12px;font-size:.75rem;text-align:center}
 </style>
 </head>
 <body>
@@ -183,6 +185,8 @@ canvas{display:block;touch-action:none}
 <div class="md" id="mForm"><div class="sh"><h3 id="fT"></h3><div id="fB"></div><div class="col"><button class="btn" id="fGo"></button><button class="btn alt" id="fX">انصراف</button></div></div></div>
 <div class="md" id="mCode"><div class="sh" style="text-align:center"><h3>🛟 کد بازیابی رمز عبور</h3><p class="mut" style="line-height:1.8">این کد را جای امنی ذخیره کن. اگر رمز عبورت را فراموش کردی، فقط با همین کد می‌توانی رمز جدید بسازی. این کد فقط همین یک بار نشان داده می‌شود.</p><div class="big" id="rcv" style="direction:ltr;letter-spacing:2px;font-size:2rem;user-select:text"></div><div class="col" style="margin-top:12px"><button class="btn alt" id="rcCopy">کپی کد</button><button class="btn" id="rcOk">کد را ذخیره کردم</button></div></div></div>
 <div id="ld"><div class="spin"></div><span id="ldT">در حال دریافت اطلاعات…</span></div>
+<div id="errb" hidden></div>
+<div id="warn" hidden>⚠️ ذخیره‌سازی گیت‌هاب فعال نیست؛ حساب‌ها دائمی نیستند و با ری‌استارت سرور پاک می‌شوند</div>
 <div id="toast"></div>
 
 <script>const $=i=>document.getElementById(i),TICK=110;
@@ -238,9 +242,12 @@ const show=id=>{document.querySelectorAll('.scr').forEach(s=>s.classList.toggle(
 const md=(id,on=true)=>$(id).classList.toggle('on',on);
 let tt;const toast=m=>{const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2600)};
 let busyN=0,busyT=0;const busy=on=>{busyN+=on?1:-1;clearTimeout(busyT);if(busyN>0)busyT=setTimeout(()=>$('ld').classList.add('on'),400);else{$('ld').classList.remove('on');$('ldT').textContent='در حال دریافت اطلاعات…'}};
-const api=async(p,b,quiet)=>{if(!quiet)busy(1);try{for(let i=0;i<90;i++){let j;try{const r=await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'content-type':'application/json','x-token':ACC.tok||''},body:b?JSON.stringify(b):undefined,cache:'no-store'});j=await r.json()}catch(e){if(b||quiet||i>=2)return{ok:false,error:'اتصال به سرور برقرار نشد'};await wait(500*(i+1));continue}
+const api=async(p,b,quiet)=>{if(!quiet){$('ldT').textContent=b?'در حال انجام… (ممکن است چند ثانیه طول بکشد)':'در حال دریافت اطلاعات…';busy(1)}try{for(let i=0;i<90;i++){let j;try{const r=await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'content-type':'application/json','x-token':ACC.tok||''},body:b?JSON.stringify(b):undefined,cache:'no-store'});j=await r.json()}catch(e){if(b||quiet||i>=2)return{ok:false,error:'اتصال به سرور برقرار نشد'};await wait(500*(i+1));continue}
  if(j&&j.loading){if(!quiet&&j.reason)$('ldT').textContent=j.reason;await wait(1500);continue}return j}return{ok:false,error:'سرور آماده نشد'}}finally{if(!quiet)busy(-1)}};
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+let errN=0;function reportErr(m){m=String(m||'error').slice(0,300);if(errN++>5)return;const e=$('errb');e.textContent='⚠️ خطا: '+m+' (برای بستن لمس کن)';e.hidden=false;try{fetch('/api/log',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({m})}).catch(()=>{})}catch(x){}}
+$('errb').onclick=()=>{$('errb').hidden=true};
+addEventListener('error',ev=>reportErr((ev.message||'error')+(ev.lineno?' @'+ev.lineno:'')));addEventListener('unhandledrejection',ev=>reportErr('promise: '+(ev.reason&&ev.reason.message||ev.reason)));
 
 /* ---------- accounts / menu ---------- */
 let amode='register',pollT=0,lbBy='best';
@@ -250,22 +257,22 @@ const saveTok=t=>{ACC.tok=t;try{localStorage.setItem('hk_tok',t)}catch(e){}};
 function showCode(c,done){$('rcv').textContent=c;md('mCode');$('rcCopy').onclick=()=>{try{navigator.clipboard.writeText(c);toast('کپی شد')}catch(e){toast('کد را یادداشت کن')}};$('rcOk').onclick=()=>{md('mCode',false);if(done)done()}}
 function form(title,fields,label,run){$('fT').textContent=title;const b=$('fB');b.innerHTML='';const ins=fields.map(f=>{const i=document.createElement('input');i.type=f.p?'password':'text';i.placeholder=f.t;i.maxLength=64;i.autocomplete=f.p?'new-password':'off';b.appendChild(i);return i});
  const m=document.createElement('p');m.className='err';b.appendChild(m);$('fGo').textContent=label;
- $('fGo').onclick=async()=>{m.textContent='';$('fGo').disabled=true;const r=await run(ins.map(i=>i.value));$('fGo').disabled=false;if(r&&r.error)m.textContent=r.error;else md('mForm',false)};$('fX').onclick=()=>md('mForm',false);md('mForm')}
+ $('fGo').onclick=async()=>{m.textContent='';$('fGo').disabled=true;let r;try{r=await run(ins.map(i=>i.value))}catch(e){r={error:'خطای غیرمنتظره: '+e.message}}$('fGo').disabled=false;if(r&&r.error)m.textContent=r.error;else md('mForm',false)};$('fX').onclick=()=>md('mForm',false);md('mForm')}
 $('aGo').onclick=async()=>{const u=$('aU').value.trim(),p=$('aP').value;if(u.length<3||p.length<4){$('aMsg').textContent='نام کاربری حداقل ۳ و رمز عبور حداقل ۴ کاراکتر باشد';return}
- $('aGo').disabled=true;const r=await api(amode,{username:u,password:p});$('aGo').disabled=false;
+ $('aGo').disabled=true;let r;try{r=await api(amode,{username:u,password:p})}catch(e){r={ok:false,error:'خطای غیرمنتظره: '+e.message}}finally{$('aGo').disabled=false}
  if(!r.ok){$('aMsg').textContent=r.error||'خطا';return}saveTok(r.token);$('aP').value='';if(r.recovery)showCode(r.recovery,()=>enter(r.user));else enter(r.user)};
 $('aForgot').onclick=()=>form('بازیابی رمز عبور',[{t:'نام کاربری'},{t:'کد بازیابی (مثل ABCDE-12345)'},{t:'رمز عبور جدید',p:1}],'تغییر رمز عبور',async v=>{const r=await api('forgot',{username:v[0],code:v[1],password:v[2]});if(!r.ok)return{error:r.error};saveTok(r.token);showCode(r.recovery,()=>enter(r.user))});
 $('bPw').onclick=()=>form('تغییر رمز عبور',[{t:'رمز عبور فعلی',p:1},{t:'رمز عبور جدید',p:1}],'ذخیره',async v=>{const r=await api('passwd',{old:v[0],new:v[1]});if(!r.ok)return{error:r.error};saveTok(r.token);ACC.u=r.user;toast('رمز عبور تغییر کرد')});
 $('bRc').onclick=()=>form('ساخت کد بازیابی جدید',[{t:'رمز عبور فعلی',p:1}],'ساخت کد',async v=>{const r=await api('newcode',{password:v[0]});if(!r.ok)return{error:r.error};ACC.u=r.user;showCode(r.recovery)});
 function setU(){$('coins').textContent='🪙 '+ACC.u.coins;$('who').textContent=ACC.u.username+' · '+ACC.u.games+' بازی · '+ACC.u.wins+' برد';$('hero').textContent=(CI[ACC.u.sel]||CH[0]).e}
-function enter(u){ACC.u=u;setU();show('menu');if(!MAPS[cfg.map])cfg.map=0;buildThumbs();renderMaps();clearInterval(pollT);poll();pollT=setInterval(poll,3000);if(!u.rc)toast('برای بازیابی رمز، در تنظیمات یک «کد بازیابی» بساز')}
+function enter(u){ACC.u=u;setU();show('menu');if(!MAPS[cfg.map])cfg.map=0;try{buildThumbs();renderMaps()}catch(e){reportErr('maps: '+e.message)}clearInterval(pollT);poll();pollT=setInterval(poll,3000);if(!u.rc)toast('برای بازیابی رمز، در تنظیمات یک «کد بازیابی» بساز')}
 async function boot(){const bar=$('bar');let w=0;const iv=setInterval(()=>{w=Math.min(90,w+1.5);bar.style.width=w+'%'},80);
  const lm=$('lmsg'),rt=$('lRetry');rt.onclick=()=>location.reload();const t0=Date.now();
- for(;;){const p=await api('ping',null,1),el=Date.now()-t0;if(p.ok&&p.ready)break;
+ let P0={};for(;;){const p=await api('ping',null,1),el=Date.now()-t0;P0=p;if(p.ok&&p.ready)break;
   if(el>4000)lm.textContent='در حال دریافت اطلاعات از سرور، کمی صبر کن…';
   if(el>9000){lm.textContent=p.ok?(p.reason||'سرور در حال آماده شدن است…'):'اتصال به سرور برقرار نیست؛ در حال تلاش دوباره…';lm.style.color='#ffb4a8'}
   if(el>20000)rt.hidden=false;await wait(1500)}
- lm.style.color='';rt.hidden=true;await wait(400);let r={ok:false};
+ $('warn').hidden=P0.storage!='local';lm.style.color='';rt.hidden=true;await wait(400);let r={ok:false};
  if(ACC.tok){for(let i=0;i<4;i++){r=await api('me',null,1);if(r.ok||r.error=='auth')break;await wait(1200)}}
  clearInterval(iv);bar.style.width='100%';await wait(350);r.ok?enter(r.user):show('auth')}
 function logout(){ACC.tok=null;ACC.u=null;try{localStorage.removeItem('hk_tok')}catch(e){}clearInterval(pollT);leaveGame(true);md('mSet',false);setAuthMode('login');show('auth')}
@@ -273,7 +280,7 @@ $('bOut').onclick=logout;
 $('bSet').onclick=()=>{renderSet();md('mSet')};$('seX').onclick=()=>md('mSet',false);
 
 function setNet(ms){$('net').dataset.q=ms<0?0:ms<150?3:ms<400?2:1;$('ms').textContent=ms<0?'قطع':ms+' ms'}
-async function poll(){if(document.hidden||!ACC.u)return;const t=performance.now(),p=await api('ping',null,1),ms=Math.round(performance.now()-t);setNet(p.ok?ms:-1);if(p.degraded&&!window._dg){window._dg=1;toast('اتصال سرور به گیت‌هاب موقتا قطع است؛ اطلاعات بعد از وصل شدن ذخیره می‌شود')}
+async function poll(){if(document.hidden||!ACC.u)return;const t=performance.now(),p=await api('ping',null,1),ms=Math.round(performance.now()-t);setNet(p.ok?ms:-1);if(p.ok)$('warn').hidden=p.storage!='local';if(p.degraded&&!window._dg){window._dg=1;toast('اتصال سرور به گیت‌هاب موقتا قطع است؛ اطلاعات بعد از وصل شدن ذخیره می‌شود')}
  if(!p.ok||!p.ready||!$('menu').classList.contains('on'))return;const r=await api('leaderboard?by='+lbBy,null,1);if(r.ok&&r.by==lbBy)renderLB(r.list,r.me)}
 const setBy=k=>{lbBy=k;$('lbA').classList.toggle('on',k=='best');$('lbW').classList.toggle('on',k=='wins');poll()};$('lbA').onclick=()=>setBy('best');$('lbW').onclick=()=>setBy('wins');
 const LB=new Map(),tween=(el,a,b)=>{if(a==b){el.textContent=b;return}const t0=performance.now(),f=t=>{const k=Math.min(1,(t-t0)/700);el.textContent=Math.round(a+(b-a)*k);if(k<1)requestAnimationFrame(f)};requestAnimationFrame(f)};
