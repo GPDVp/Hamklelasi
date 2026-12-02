@@ -12,7 +12,7 @@ const GH = {
   branch: clean(process.env.GH_BRANCH).replace(/^refs\/heads\//, '') || 'game-data',
   file: clean(process.env.GH_PATH) || 'db.json', api: (process.env.GH_API || 'https://api.github.com').replace(/\/$/, '')
 };
-const USE_GH = !!(GH.token && GH.repo), DEBOUNCE = +process.env.GH_DEBOUNCE_MS || 10000;
+const USE_GH = !!(GH.token && GH.repo), DEBOUNCE = +process.env.GH_DEBOUNCE_MS || 4000;
 const MAPS_N = 10, PRICE = 35, WIN_BONUS = 5;
 const IDS = ['afghan', 'sabr', 'ghased', 'crab', 'vahdat', 'nouri', 'cc', 'cj'];
 const ICE = (() => { try { return JSON.parse(process.env.ICE_SERVERS || ''); } catch (e) { return null; } })() || [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
@@ -28,7 +28,7 @@ const norm = n => String(n).normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u20
   .replace(/[۰-۹]/g, d => d.charCodeAt(0) - 0x6F0).toLowerCase().trim();
 const fixUser = (k, u) => ({
   key: k, name: u.name, salt: u.salt, hash: u.hash, rcs: u.rcs || '', rch: u.rch || '', ver: u.ver | 0, best: u.best | 0, coins: u.coins | 0,
-  rcl: u.rcl | 0, owned: Array.isArray(u.owned) && u.owned.length ? u.owned : ['afghan'], sel: u.sel || 'afghan', wins: u.wins | 0, losses: u.losses | 0,
+  rcl: u.rcl | 0, ops: Array.isArray(u.ops) ? u.ops.slice(-40).map(String) : [], owned: Array.isArray(u.owned) && u.owned.length ? u.owned : ['afghan'], sel: u.sel || 'afghan', wins: u.wins | 0, losses: u.losses | 0,
   games: u.games | 0, created: u.created || 0, upd: u.upd || 0
 });
 function fixDb(j) {
@@ -61,15 +61,15 @@ const explain = e => {
 };
 const configErr = e => !!e && (e.status === 401 || e.status === 403 || e.status === 404 || (e.status === 409 && /empty/i.test(String(e.message))));
 const setErr = e => { ghState.ok = false; ghState.err = explain(e); ghState.code = (e && e.status) || 0; };
-let shaCur = null, dirty = false, flushing = false, timer = null, failN = 0;
-async function gh(method, p, body, accept) {
+let etag = '', shaCur = null, dirty = false, flushing = false, timer = null, failN = 0;
+async function gh(method, p, body, accept, xh) {
   const r = await fetch(GH.api + '/repos/' + GH.repo + p, {
     method, signal: AbortSignal.timeout(20000), body: body ? JSON.stringify(body) : undefined,
-    headers: { authorization: 'Bearer ' + GH.token, accept: accept || 'application/vnd.github+json', 'user-agent': 'hamkelasi', 'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}) }
+    headers: { authorization: 'Bearer ' + GH.token, accept: accept || 'application/vnd.github+json', 'user-agent': 'hamkelasi', 'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}), ...(xh || {}) }
   });
   let j = null, text = '';
   try { text = await r.text(); j = JSON.parse(text); } catch (e) { /* raw body */ }
-  return { s: r.status, j, text };
+  return { s: r.status, j, text, etag: r.headers.get('etag') || '' };
 }
 const fileUrl = () => '/contents/' + GH.file.split('/').map(encodeURIComponent).join('/');
 async function ghEnsureBranch() {
@@ -82,13 +82,14 @@ async function ghEnsureBranch() {
   if (r.s !== 201 && r.s !== 422) throw httpErr('ref', r);
   log('created data branch', GH.branch);
 }
-async function ghRead() {
-  const r = await gh('GET', fileUrl() + '?ref=' + encodeURIComponent(GH.branch));
+async function ghRead(cond) {
+  const r = await gh('GET', fileUrl() + '?ref=' + encodeURIComponent(GH.branch), null, undefined, cond && etag ? { 'if-none-match': etag } : undefined);
+  if (r.s === 304) return { same: true };
   if (r.s === 404) return null; if (r.s !== 200) throw httpErr('read', r);
   let text;
   if (r.j.content && r.j.encoding === 'base64') text = Buffer.from(r.j.content, 'base64').toString('utf8');
   else { const raw = await gh('GET', fileUrl() + '?ref=' + encodeURIComponent(GH.branch), null, 'application/vnd.github.raw+json'); if (raw.s !== 200) throw httpErr('raw', raw); text = raw.text; }
-  return { sha: r.j.sha, text };
+  etag = r.etag; return { sha: r.j.sha, text };
 }
 async function push(snap) {
   for (let a = 0; a < 5; a++) {
@@ -114,7 +115,7 @@ async function flush() {
   }
   flushing = false; if (dirty && !timer) timer = setTimeout(flush, 2000);
 }
-function save(now) { dirty = true; if (timer && !now) return; clearTimeout(timer); timer = setTimeout(flush, USE_GH && !now ? DEBOUNCE : 300); }
+function save(now) { dirty = true; localWrite(JSON.stringify(db)); if (timer && !now) return; clearTimeout(timer); timer = setTimeout(flush, USE_GH && !now ? DEBOUNCE : 300); }
 async function boot() {
   if (!USE_GH) {
     log('WARNING: GH_TOKEN / GH_REPO not set -> using local file only (data is lost when the host restarts)');
@@ -138,6 +139,11 @@ async function boot() {
     }
   }
 }
+// pick up changes made elsewhere (another instance, a manual edit) – conditional request, free when nothing changed
+setInterval(async () => {
+  if (!USE_GH || !ready || degraded || dirty || flushing) return;
+  try { const f = await ghRead(true); if (f && !f.same) { mergeInto(db, fixDb(JSON.parse(f.text))); shaCur = f.sha; } } catch (e) { /* next round */ }
+}, +process.env.GH_PULL_MS || 45000).unref();
 async function finalFlush() {
   clearTimeout(timer); const t0 = Date.now();
   while (ready && (dirty || flushing) && Date.now() - t0 < 20000) { if (!flushing) await flush(); else await sleep(200); }
@@ -220,7 +226,7 @@ async function api(req, res, p, url) {
     if (!validName(name)) return E(res, 'نام کاربری باید ۳ تا ۱۶ حرف (فارسی، انگلیسی، عدد یا _) باشد');
     if (pw.length < 4 || pw.length > 64) return E(res, 'رمز عبور باید حداقل ۴ کاراکتر باشد');
     const k = norm(name); if (db.users[k]) return E(res, 'این نام کاربری قبلا ثبت شده است');
-    const u = db.users[k] = { key: k, name, salt: '', hash: '', rcs: '', rch: '', ver: 0, best: 0, coins: 0, owned: ['afghan'], sel: 'afghan', wins: 0, losses: 0, games: 0, created: Date.now(), upd: Date.now() };
+    const u = db.users[k] = { key: k, name, salt: '', hash: '', rcs: '', rch: '', rcl: 0, ops: [], ver: 0, best: 0, coins: 0, owned: ['afghan'], sel: 'afghan', wins: 0, losses: 0, games: 0, created: Date.now(), upd: Date.now() };
     const [, recovery] = await Promise.all([setPassword(u, pw), setCode(u)]); touch(u); save(true);
     return J(res, { ok: true, token: sign(u), user: pub(u), recovery });
   }
@@ -245,7 +251,13 @@ async function api(req, res, p, url) {
     const pw = String(b.new || ''); if (pw.length < 4 || pw.length > 64) return E(res, 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد');
     await setPassword(u, pw); touch(u); save(true); return J(res, { ok: true, token: sign(u), user: pub(u) });
   }
-  if (p === 'score') { const s = clamp(b.score); u.best = Math.max(u.best, s); u.coins += Math.floor(s / 2); u.games++; touch(u); save(); return J(res, { ok: true, user: pub(u) }); }
+  if (p === 'score') { // idempotent: a retried request with the same op id is never counted twice
+    const op = String(b.op || '').slice(0, 40);
+    if (op && u.ops.includes(op)) return J(res, { ok: true, dup: true, user: pub(u) });
+    const s = clamp(b.score); u.best = Math.max(u.best, s); u.coins += Math.floor(s / 2); u.games++;
+    if (op) { u.ops.push(op); if (u.ops.length > 40) u.ops.shift(); }
+    touch(u); save(); return J(res, { ok: true, user: pub(u) });
+  }
   if (p === 'buy') {
     if (!IDS.includes(b.id)) return E(res, 'شخصیت نامعتبر');
     if (u.owned.includes(b.id)) return E(res, 'این شخصیت را قبلا خریده‌ای');
@@ -319,7 +331,7 @@ wss.on('connection', ws => {
 });
 setInterval(() => wss.clients.forEach(c => { if (!c.alive) return c.terminate(); c.alive = false; try { c.ping(); } catch (e) { /* closed */ } }), 25000);
 
-server.keepAliveTimeout = 65000; server.headersTimeout = 66000;
+server.keepAliveTimeout = 120000; server.headersTimeout = 121000;
 process.on('unhandledRejection', e => log('unhandledRejection', e && e.message));
 process.on('uncaughtException', e => log('uncaughtException', e && e.stack));
 server.listen(PORT, () => { log('hamkelasi on :' + PORT); boot().catch(e => log('boot error', e)); });

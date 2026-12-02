@@ -241,9 +241,29 @@ function renderSet(){const o=$('opts');o.innerHTML='';OPT.forEach(g=>{const w=do
 const show=id=>{document.querySelectorAll('.scr').forEach(s=>s.classList.toggle('on',s.id==id));$('top').hidden=id=='load'||id=='auth'};
 const md=(id,on=true)=>$(id).classList.toggle('on',on);
 let tt;const toast=m=>{const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2600)};
-let busyN=0,busyT=0;const busy=on=>{busyN+=on?1:-1;clearTimeout(busyT);if(busyN>0)busyT=setTimeout(()=>$('ld').classList.add('on'),400);else{$('ld').classList.remove('on');$('ldT').textContent='در حال دریافت اطلاعات…'}};
-const api=async(p,b,quiet)=>{if(!quiet){$('ldT').textContent=b?'در حال انجام… (ممکن است چند ثانیه طول بکشد)':'در حال دریافت اطلاعات…';busy(1)}try{for(let i=0;i<90;i++){let j;try{const r=await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'content-type':'application/json','x-token':ACC.tok||''},body:b?JSON.stringify(b):undefined,cache:'no-store'});j=await r.json()}catch(e){if(b||quiet||i>=2)return{ok:false,error:'اتصال به سرور برقرار نشد'};await wait(500*(i+1));continue}
- if(j&&j.loading){if(!quiet&&j.reason)$('ldT').textContent=j.reason;await wait(1500);continue}return j}return{ok:false,error:'سرور آماده نشد'}}finally{if(!quiet)busy(-1)}};
+let busyN=0,busyT=0,busyW=0;
+const busy=on=>{busyN=Math.max(0,busyN+(on?1:-1));clearTimeout(busyT);clearTimeout(busyW);if(busyN>0){busyT=setTimeout(()=>$('ld').classList.add('on'),400);busyW=setTimeout(()=>$('ld').classList.remove('on'),12000)}else{$('ld').classList.remove('on');$('ldT').textContent='در حال دریافت اطلاعات…'}};
+const fetchJ=async(url,o,ms)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{const r=await fetch(url,{...o,signal:c.signal});return await r.json()}finally{clearTimeout(t)}};
+const api=async(p,b,quiet)=>{if(!quiet){$('ldT').textContent=b?'در حال انجام…':'در حال دریافت اطلاعات…';busy(1)}
+ try{for(let i=0;i<40;i++){let j;
+  try{j=await fetchJ('/api/'+p,{method:b?'POST':'GET',headers:{'content-type':'application/json','x-token':ACC.tok||''},body:b?JSON.stringify(b):undefined,cache:'no-store'},b?15000:12000)}
+  catch(e){if(b||quiet||i>=2)return{ok:false,net:1,error:'اتصال به سرور برقرار نشد یا کند است؛ دوباره امتحان کن'};await wait(400*(i+1));continue}
+  if(j&&j.loading){if(!quiet&&j.reason)$('ldT').textContent=j.reason;await wait(1500);continue}return j}
+  return{ok:false,net:1,error:'سرور آماده نشد'}}finally{if(!quiet)busy(-1)}};
+/* background saving: results are kept on the phone and sent silently until the server confirms (survives reloads) */
+let OUTQ=[],qBusy=0,qFail=0,qTimer=0;const qcb={};
+try{OUTQ=JSON.parse(localStorage.getItem('hk_q')||'[]').filter(o=>o&&o.id&&o.u&&o.type)}catch(e){OUTQ=[]}
+const saveQ=()=>{try{localStorage.setItem('hk_q',JSON.stringify(OUTQ.slice(-60)))}catch(e){}};
+function applyLocal(u,o){if(o.type=='score'||o.type=='match'){const s=o.type=='score'?o.p.score:o.p.my;u.best=Math.max(u.best,s);u.coins+=Math.floor(s/2);u.games++}else if(o.type=='select')u.sel=o.p.id}
+const withPending=su=>{su=JSON.parse(JSON.stringify(su));OUTQ.filter(o=>o.u==su.username).forEach(o=>applyLocal(su,o));return su};
+function enqueue(type,p,cb){const o={id:Date.now().toString(36)+Math.random().toString(36).slice(2,8),type,u:ACC.u.username,p,t:Date.now()};if(cb)qcb[o.id]=cb;OUTQ.push(o);saveQ();applyLocal(ACC.u,o);setU();flushQ();return o}
+async function flushQ(){if(qBusy||!ACC.u||!ACC.tok)return;qBusy=1;let did=0;
+ try{for(;;){const o=OUTQ.find(x=>x.u==ACC.u.username);if(!o)break;
+  const r=await api(o.type=='score'?'score':o.type=='match'?'match':'select',o.type=='score'?{score:o.p.score,op:o.id}:o.p,1);
+  if(r.error=='auth')break;if(r.net){qFail++;break}
+  OUTQ=OUTQ.filter(x=>x!==o);saveQ();qFail=0;did=1;if(r.ok&&r.user){ACC.u=withPending(r.user);setU()}const f=qcb[o.id];delete qcb[o.id];if(f)f(r)}
+  if(did&&ACC.u&&!OUTQ.some(x=>x.u==ACC.u.username)){const m=await api('me',null,1);if(m.ok){ACC.u=m.user;setU()}}
+ }catch(e){qFail++}finally{qBusy=0;clearTimeout(qTimer);if(ACC.u&&OUTQ.some(x=>x.u==ACC.u.username))qTimer=setTimeout(flushQ,Math.min(20000,1500*2**Math.min(qFail,4)))}}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let errN=0;function reportErr(m){m=String(m||'error').slice(0,300);if(errN++>5)return;const e=$('errb');e.textContent='⚠️ خطا: '+m+' (برای بستن لمس کن)';e.hidden=false;try{fetch('/api/log',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({m})}).catch(()=>{})}catch(x){}}
 $('errb').onclick=()=>{$('errb').hidden=true};
@@ -265,7 +285,7 @@ $('aForgot').onclick=()=>form('بازیابی رمز عبور',[{t:'نام کا�
 $('bPw').onclick=()=>form('تغییر رمز عبور',[{t:'رمز عبور فعلی',p:1},{t:'رمز عبور جدید',p:1}],'ذخیره',async v=>{const r=await api('passwd',{old:v[0],new:v[1]});if(!r.ok)return{error:r.error};saveTok(r.token);ACC.u=r.user;toast('رمز عبور تغییر کرد')});
 $('bRc').onclick=()=>form('ساخت کد بازیابی جدید',[{t:'رمز عبور فعلی',p:1}],'ساخت کد',async v=>{const r=await api('newcode',{password:v[0]});if(!r.ok)return{error:r.error};ACC.u=r.user;showCode(r.recovery)});
 function setU(){$('coins').textContent='🪙 '+ACC.u.coins;$('who').textContent=ACC.u.username+' · '+ACC.u.games+' بازی · '+ACC.u.wins+' برد';$('hero').textContent=(CI[ACC.u.sel]||CH[0]).e}
-function enter(u){ACC.u=u;setU();show('menu');if(!MAPS[cfg.map])cfg.map=0;try{buildThumbs();renderMaps()}catch(e){reportErr('maps: '+e.message)}clearInterval(pollT);poll();pollT=setInterval(poll,3000);if(!u.rc)toast('برای بازیابی رمز، در تنظیمات یک «کد بازیابی» بساز')}
+function enter(u){ACC.u=u;setU();show('menu');if(!MAPS[cfg.map])cfg.map=0;try{buildThumbs();renderMaps()}catch(e){reportErr('maps: '+e.message)}clearInterval(pollT);poll();pollT=setInterval(poll,3000);flushQ();if(!u.rc)toast('برای بازیابی رمز، در تنظیمات یک «کد بازیابی» بساز')}
 async function boot(){const bar=$('bar');let w=0;const iv=setInterval(()=>{w=Math.min(90,w+1.5);bar.style.width=w+'%'},80);
  const lm=$('lmsg'),rt=$('lRetry');rt.onclick=()=>location.reload();const t0=Date.now();
  let P0={};for(;;){const p=await api('ping',null,1),el=Date.now()-t0;P0=p;if(p.ok&&p.ready)break;
@@ -315,8 +335,11 @@ function renderHeroes(anim){const u=ACC.u,st=$('hStrip');st.innerHTML='';
  $('hBars').innerHTML=inf.tr.map(([n,v])=>'<span>'+n+'</span><div class="bar5">'+[1,2,3,4,5].map(k=>'<i class="'+(k<=v?'f':'')+'"></i>').join('')+'</div>').join('');
  const an=$('hAnims');an.innerHTML='';ANIMS.forEach(([e,n,k])=>{const b=document.createElement('button');b.textContent=e+' '+n;b.onclick=()=>playAnim(k);an.appendChild(b)});
  const a=$('hAct');a.textContent=sel?'✔ انتخاب شده':own?'انتخاب این شخصیت':'خرید با ۳۵ 🪙';a.disabled=sel;a.onclick=heroAct;if(anim)playAnim('happy');else $('hHero').className='hero3d a-idle'}
-async function heroAct(){const c=CH[hi],own=ACC.u.owned.includes(c.id),old=ACC.u.coins,b=$('hAct');b.disabled=true;const r=await api(own?'select':'buy',{id:c.id});
- if(!r.ok){toast(r.error||'خطا');b.disabled=false;return}ACC.u=r.user;setU();renderHeroes();if(own){playAnim('happy');beep(880);toast(c.n+' انتخاب شد')}else buyFX(c,old-r.user.coins)}
+async function heroAct(){const c=CH[hi],own=ACC.u.owned.includes(c.id),old=ACC.u.coins,b=$('hAct');
+ if(own){enqueue('select',{id:c.id});renderHeroes();playAnim('happy');beep(880);toast(c.n+' انتخاب شد');return}
+ b.disabled=true;const r=await api('buy',{id:c.id});
+ if(!r.ok){if(/قبلا/.test(r.error||'')){const m=await api('me',null,1);if(m.ok){ACC.u=withPending(m.user);setU()}renderHeroes();return}toast(r.error||'خطا');b.disabled=false;return}
+ ACC.u=withPending(r.user);setU();renderHeroes();buyFX(c,old-r.user.coins)}
 function buyFX(c,cost){const o=document.createElement('div');o.className='buyfx';const cols=[c.b,c.m,'#ffd54a','#ff6f91','#5cc8ff'];let h='';
  for(let i=0;i<34;i++)h+='<i class="cf" style="left:'+(Math.random()*100)+'%;background:'+cols[i%5]+';--dx:'+((Math.random()-.5)*160)+'px;animation-delay:'+(Math.random()*.6)+'s"></i>';
  o.innerHTML=h+'<div class="hs big2" style="--c:'+c.h+'">'+c.e+'</div><div>🎉 '+c.n+' به دانش‌آموزان تو اضافه شد!</div><small style="opacity:.7">برای ادامه لمس کن</small>';document.body.appendChild(o);
@@ -507,8 +530,9 @@ $('bPlay').onclick=()=>md('mWall');$('wX').onclick=()=>md('mWall',false);$('wYes
 function startSolo(w){md('mWall',false);netClose();onl=null;mode='solo';again=()=>startSolo(w);P=[{n:ACC.u.username,c:ACC.u.sel}];curMap=cfg.map;pf=[];pops=[];waves=[];const r=soloRows();G=mkGame({N:15,R:r,walls:w,n:1,map:curMap});chips();$('lnk').textContent='برای حرکت انگشتت را بکش یا از کلیدهای جهتی استفاده کن';show('game');board(15,r);G.vw=15;G.vh=r;cam=null;buildBG();wake(true);audioInit();
  G.hold=performance.now()+1200;G.t0=performance.now();acc=0;const g=G;ovl('آماده باش!');setTimeout(()=>{if(G===g)ovl(null)},1200)}
 function endSolo(){const s=G.p[0].s,w=G.walls,m=MAPS[curMap].n;G=null;mode='idle';wake(false);result('بازی تمام شد',(w?'با دیوار':'بدون دیوار')+' · '+m,s)}
-async function result(title,sub,score,rep){$('rT').textContent=title;$('rS').textContent=sub;$('rScore').textContent=score;$('rCoin').textContent='';$('rBest').textContent='رکورد: '+ACC.u.best;md('mEnd');
- if(rep||score>0){const r=rep?await api('match',rep):await api('score',{score});if(r.ok){const g=r.user.coins-ACC.u.coins;ACC.u=r.user;setU();$('rCoin').textContent=g>0?'+'+g+' 🪙':'';$('rBest').textContent='رکورد: '+r.user.best}}}
+function result(title,sub,score,rep){$('rT').textContent=title;$('rS').textContent=sub;$('rScore').textContent=score;$('rBest').textContent='رکورد: '+Math.max(ACC.u.best,score);$('rCoin').textContent='';md('mEnd');
+ if(!rep&&!(score>0))return;const before=ACC.u.coins,my=rep?rep.my:score;$('rCoin').textContent='+'+Math.floor(my/2)+' 🪙';
+ enqueue(rep?'match':'score',rep?rep:{score},r=>{if(r.ok&&r.user){const g=r.user.coins-before;$('rCoin').textContent=g>0?'+'+g+' 🪙':'';$('rBest').textContent='رکورد: '+r.user.best}})}
 $('bAgain').onclick=()=>{md('mEnd',false);again()};$('bMenu').onclick=()=>leaveGame();
 function leaveGame(quiet){netClose();G=null;onl=null;mode='idle';ovl(null);md('mEnd',false);wake(false);if(!quiet&&ACC.u){show('menu');poll()}}
 $('bBack').onclick=()=>leaveGame();$('ovC').onclick=()=>leaveGame();
@@ -563,6 +587,7 @@ function finishOnline(msg,fin){if(!onl||onl.done)return;const o=onl;o.done=1;con
  netClose();G=null;mode='idle';ovl(null);wake(false);if(!o.started){toast(msg||'اتصال برقرار نشد');return leaveGame()}
  result(msg||(a>b?'بردی! 🏆':a<b?'باختی':'مساوی شدید'),`تو ${a} · ${oth} ${b}`,a,{mid:o.mid,my:a,opp:b})}
 
+setInterval(flushQ,8000);addEventListener('online',flushQ);document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushQ()});
 applyCfg();setAuthMode('register');last=performance.now();requestAnimationFrame(loop);boot();
 
 </script>
